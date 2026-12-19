@@ -55,6 +55,7 @@ jobs:
           python -m py_compile linux-desktop/prepare.py
           node --check linux-desktop/package.mjs
           node --check linux-desktop/smoke.mjs
+          node --check linux-desktop/stage-launcher.mjs
       - name: Install native build and desktop dependencies
         run: |
           set -euo pipefail

@@ -8,7 +8,10 @@ Manual runs use the selected branch and default to validation only.
 The job reconstructs the hash-verified source with `bootstrap_source.py
 --with-updates`, applies the Linux adapter in that disposable checkout, resolves
 an ARM Linux Python dependency lock with hashes, and builds the existing signed
-runtime and Electron shell. It uses the approved, hash-checked public resource
+runtime and Electron shell. The runtime also includes the adapted launcher scripts
+and a launcher manifest signed by the same candidate key, so installed Electron
+startup can verify and stage its launcher through the existing mechanism.
+It uses the approved, hash-checked public resource
 archive from `build-resources-20261106` in `1281504089-cell/kaixin-k12-tutor`.
 That asset must remain readable to the workflow token. The source identity comes
 from the reconstruction manifest; it is not inferred from GitHub Latest.

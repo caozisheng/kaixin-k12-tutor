@@ -49,6 +49,15 @@ def main():
             f"'--only-binary', target.platform === 'linux' ? '{binaries.replace(',manimpango', '')}' : '{binaries}'")
     replace("test/platform.test.mjs", "['macos-arm64', 'macos-x64', 'windows-x64']",
             "['linux-arm64', 'macos-arm64', 'macos-x64', 'windows-x64']")
+    replace("src/shell-update.mjs", "['darwin', 'win32'].includes(platform)",
+            "['darwin', 'win32', 'linux'].includes(platform)")
+    # Real Electron startup invokes the core's signed launcher staging, unlike
+    # the standalone Node runtime smoke. Include the exact adapted shell bytes.
+    shutil.copy2(CHECKOUT / "linux-desktop/stage-launcher.mjs", DESKTOP / "scripts/stage-linux-launcher.mjs")
+    replace("scripts/seal-runtime.mjs", "const coreVersion =",
+            "if (target.platform === 'linux') {\n"
+            "  const { stageLinuxLauncher } = await import('./stage-linux-launcher.mjs');\n"
+            "  await stageLinuxLauncher(target, privateKey);\n}\nconst coreVersion =")
 
     node_version = run("node", "-p", "process.versions.node").strip()
     node_file = f"node-v{node_version}-linux-arm64.tar.gz"

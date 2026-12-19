@@ -59,9 +59,13 @@ async function launch(attempt) {
   child.stdout.pipe(log, { end: false });
   child.stderr.pipe(log, { end: false });
   const exited = once(child, 'exit');
+  // Report a spawn error immediately, while preserving the exit promise for cleanup.
+  let spawnError;
+  exited.catch(error => { spawnError = error; });
   let socket;
   try {
     const page = await waitFor(async () => {
+      if (spawnError) throw spawnError;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('Installed Electron exited before readiness');
       const pages = await (await get(`http://127.0.0.1:${port}/json/list`)).json();
       return pages.find(row => row.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(row.url));
@@ -73,6 +77,10 @@ async function launch(attempt) {
     assert.equal((await get(`${backend}/health/ready`)).status, 200);
     assert.equal(await readFile(retained, 'utf8'), marker);
     const active = JSON.parse(await readFile(path.join(home, 'active.json'), 'utf8'));
+    const launcher = JSON.parse(await readFile(path.join(home, 'launcher-update.json'), 'utf8'));
+    assert.equal(launcher.status, 'current', 'Installed shell must match its signed launcher payload');
+    assert.equal(launcher.restartRequired, false);
+    assert.equal(launcher.runtime.commit, active.commit);
     const browser = await (await get(`http://127.0.0.1:${port}/json/version`)).json();
     socket = new WebSocket(browser.webSocketDebuggerUrl);
     await Promise.race([once(socket, 'open'), new Promise((_, reject) => setTimeout(() => reject(new Error('DevTools connection timed out')), 10_000).unref())]);
@@ -101,7 +109,9 @@ async function launch(attempt) {
       clearTimeout(killTimer);
     }
     try {
-      await writeFile(path.join(evidence, `runtime-${attempt}.log`), await readFile(path.join(home, 'logs/runtime.log')));
+      const runtimeLog = await readFile(path.join(home, 'logs/runtime.log'));
+      await writeFile(path.join(evidence, `runtime-${attempt}.log`), runtimeLog);
+      console.log(runtimeLog.toString('utf8').slice(-12000));
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     log.end();
   }
@@ -114,5 +124,6 @@ assert.equal(await readFile(retained, 'utf8'), marker);
 await writeFile(path.join(evidence, 'installed-smoke.json'), JSON.stringify({
   target: 'linux-arm64', installation: 'passed', electronStartup: 'passed',
   frontendProxy: 'passed', restart: 'passed', shutdown: 'passed', syntheticDataRetention: 'passed',
+  signedLauncherStaging: 'passed',
   stableOnlineUpdate: 'not-accepted', textbooksIncluded: false, physicalHardware: 'not-tested',
 }, null, 2) + '\n');
