@@ -1,0 +1,153 @@
+name: Linux desktop (arm64) release
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux-desktop-release.yml
+      - linux-desktop/**
+      - bootstrap_source.py
+      - release_source.py
+      - source-manifest.json
+      - source-inventory*.json
+      - frozen-source.*
+      - source-delta-*
+      - student-*.patch
+      - common-manifest.json
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the validated build as a separate Linux prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-desktop-arm64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and validate Linux arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v6
+      - name: Check CI adapter syntax remotely
+        run: |
+          set -euo pipefail
+          python -m py_compile linux-desktop/prepare.py
+          node --check linux-desktop/package.mjs
+          node --check linux-desktop/smoke.mjs
+          node --check linux-desktop/stage-launcher.mjs
+      - name: Install native build and desktop dependencies
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config libcairo2-dev libpango1.0-dev \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libx11-xcb1 libxss1 libxtst6 \
+            xdg-utils xvfb xauth dbus-x11 ffmpeg tesseract-ocr \
+            tesseract-ocr-chi-sim tesseract-ocr-eng tesseract-ocr-osd \
+            texlive-latex-base texlive-latex-extra texlive-fonts-recommended \
+            dvisvgm fonts-noto-cjk
+      - name: Reconstruct the verified frozen source
+        run: python bootstrap_source.py --with-updates
+      - name: Download only the approved public build resources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p linux-inputs
+          gh release download build-resources-20261106 \
+            --repo 1281504089-cell/kaixin-k12-tutor \
+            --pattern native-common-resources.tar.gz --dir linux-inputs
+      - name: Prepare Linux target and resolve its native dependency lock
+        run: python linux-desktop/prepare.py
+      - name: Check and test the desktop shell on ARM Linux
+        working-directory: student-source/apps/desktop
+        run: npm ci && npm run check && npm test
+      - name: Build and seal the Linux runtime with an isolated candidate key
+        working-directory: student-source/apps/desktop
+        run: npm run build:runtime -- --target linux-arm64 --new-key
+      - name: Boot the bundled frontend and backend
+        working-directory: student-source/apps/desktop
+        run: npm run smoke -- --target linux-arm64
+      - name: Package the native ARM desktop
+        working-directory: student-source/apps/desktop
+        run: node ../../../linux-desktop/package.mjs
+      - name: Install the package and verify its real desktop lifecycle
+        run: |
+          set -euo pipefail
+          sudo apt-get install --yes ./student-source/apps/desktop/out/*.deb
+          namei -l /opt/kaixin-super-scholar/kaixin-super-scholar
+          test -x /opt/kaixin-super-scholar/kaixin-super-scholar
+          test "$(stat -c '%U:%G:%a' /opt/kaixin-super-scholar/chrome-sandbox)" = root:root:4755
+          dbus-run-session -- xvfb-run -a node linux-desktop/smoke.mjs
+      - name: Record checksums and source identity
+        run: |
+          set -euo pipefail
+          cp student-source/SOURCE_FREEZE.json student-source/apps/desktop/out/
+          cp student-source/requirements/student-runtime-linux-arm64.lock student-source/apps/desktop/out/
+          cp student-source/apps/desktop/.local/linux-arm64/installed-smoke.json student-source/apps/desktop/out/
+          cd student-source/apps/desktop/out
+          sha256sum -- *.deb *.json *.lock *.pem INSTALL.txt > SHA256SUMS.txt
+      - name: Keep validated downloads
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-arm64
+          path: student-source/apps/desktop/out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Keep diagnostics even when a remote check fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-arm64-diagnostics
+          path: |
+            student-source/apps/desktop/.local/linux-arm64/*.log
+            student-source/apps/desktop/.local/linux-arm64/*smoke*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-desktop-arm64
+          path: downloads
+      - name: Publish a separate candidate without changing Latest
+        working-directory: downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CANDIDATE_TAG: linux-desktop-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$CANDIDATE_TAG" ./* \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Linux desktop (arm64) candidate / $GITHUB_RUN_ID" \
+            --notes 'Ubuntu 24.04 arm64 desktop candidate. Includes bundled Python, Node and frontend; native tools use declared Ubuntu package dependencies. No textbooks, personal data, API keys or production signing key. CI validates install, startup, restart, shutdown and synthetic data retention. Stable online updates and student hardware acceptance remain separate.'
