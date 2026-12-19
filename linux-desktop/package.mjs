@@ -1,6 +1,6 @@
 // Run from CI's student-source/apps/desktop after the signed runtime smoke check.
 import { createRequire } from 'node:module';
-import { cp, chmod, mkdir, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, chmod, mkdir, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +35,6 @@ const packageRoot = path.join(target.local, 'deb');
 const installedApp = path.join(packageRoot, 'opt/kaixin-super-scholar');
 await mkdir(path.dirname(installedApp), { recursive: true });
 await cp(built, installedApp, { recursive: true, verbatimSymlinks: true });
-await chmod(path.join(installedApp, 'chrome-sandbox'), 0o4755);
 for (const folder of ['DEBIAN', 'usr/bin', 'usr/share/applications', 'usr/share/icons/hicolor/256x256/apps']) {
   await mkdir(path.join(packageRoot, folder), { recursive: true });
 }
@@ -64,6 +63,22 @@ await mkdir(out, { recursive: true });
 const stem = `Kaixin-Super-Scholar-Linux-ARM64-v${version}`;
 const run = (command, args) => execFileSync(command, args, { stdio: 'inherit' });
 const download = path.join(out, `${stem}.deb`);
+// Packager creates private temporary directories. After dpkg changes ownership
+// to root, a preserved 0700 directory blocks the student's entire application.
+// Normalize only our package tree; do not follow its native-tool symlinks.
+async function normalizePermissions(folder) {
+  await chmod(folder, 0o755);
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) await normalizePermissions(file);
+    else if (entry.isFile()) {
+      const executable = (await stat(file)).mode & 0o111;
+      await chmod(file, executable ? 0o755 : 0o644);
+    }
+  }
+}
+await normalizePermissions(packageRoot);
+await chmod(path.join(installedApp, 'chrome-sandbox'), 0o4755);
 run('dpkg-deb', ['--build', '--root-owner-group', packageRoot, download]);
 if ((await stat(download)).size >= 2 * 1024 ** 3) throw new Error('Candidate exceeds GitHub Release asset limit');
 await cp(path.join(target.seed, 'runtime.json'), path.join(out, 'runtime.json'));

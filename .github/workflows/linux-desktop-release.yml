@@ -95,6 +95,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install --yes ./student-source/apps/desktop/out/*.deb
+          namei -l /opt/kaixin-super-scholar/kaixin-super-scholar
+          test -x /opt/kaixin-super-scholar/kaixin-super-scholar
+          test "$(stat -c '%U:%G:%a' /opt/kaixin-super-scholar/chrome-sandbox)" = root:root:4755
           dbus-run-session -- xvfb-run -a node linux-desktop/smoke.mjs
       - name: Record checksums and source identity
         run: |
